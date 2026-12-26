@@ -50,7 +50,10 @@ export function App({ connection }: { connection: Connection }) {
       )}
       {view.unheard && open && (
         <div className="notice" role="status">
-          Ответ сохранён, но агент сейчас не ждёт. Напишите ему в чат: «посмотри окно „{win.title}“».
+          {win.agent
+            ? `Ответ сохранён, но ${win.agent.name} (${win.agent.project}) сейчас не слушает. Напишите ему в чат: `
+            : "Ответ сохранён, но к окну не подключён агент. Напишите любому: "}
+          «посмотри окно „{win.title}“».
         </div>
       )}
       {!win ? (

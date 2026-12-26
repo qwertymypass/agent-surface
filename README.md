@@ -66,6 +66,19 @@ agy mcp add agent-surface http://127.0.0.1:4390/mcp
 
 Also copy `skills/agent-surface` into your agent's skills folder, such as `~/.claude/skills/`. It teaches the agent when to open a window and how to wait for the answer.
 
+## Several agents at once
+
+Every window shows under its title which agent and project it belongs to, and what that agent is doing:
+
+| Status | Meaning |
+|---|---|
+| слушает (listening) | The agent is waiting and gets your answer as soon as you press Send |
+| получил ответ (got the answer) | The agent took your last answer and is not waiting for the next one yet |
+| не слушает (not listening) | Your answer will be saved, but write to the agent in chat so it takes a look |
+| не подключён (not connected) | You opened this window yourself and no agent has joined it |
+
+The menu bar icon lists windows with the same labels. An agent cannot take over a window another agent is listening to.
+
 ## Canvas
 
 ![A sketch with shapes, an arrow and handwriting](docs/canvas.png)

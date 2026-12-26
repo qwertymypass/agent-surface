@@ -5,8 +5,24 @@ export type Theme = "dark" | "light";
 export type Mode = "live" | "dialog";
 export type Status = "open" | "submitted" | "cancelled" | "closed";
 
+/** Чьё это окно. */
+export interface Agent {
+  name: string;
+  project: string;
+  task?: string;
+}
+
+export interface Presence {
+  /** Агент ждёт отправки прямо сейчас. */
+  listening: boolean;
+  /** Агент забрал последнюю отправку и ещё не вернулся ждать следующую. */
+  delivered: boolean;
+}
+
 export interface WindowInfo {
   id: string;
+  /** Пусто, если окно открыл сам пользователь. */
+  agent?: Agent | null;
   title: string;
   mode: Mode;
   status: Status;
@@ -15,17 +31,19 @@ export interface WindowInfo {
 }
 
 export type ServerMessage =
-  | { type: "snapshot"; revision: number; acked: number; theme: Theme; window: WindowInfo }
+  | { type: "snapshot"; revision: number; acked: number; theme: Theme; presence: Presence; window: WindowInfo }
   | {
       type: "update";
       revision: number;
       title?: string;
+      agent?: Agent;
       spec?: Spec;
       patch?: JsonObject;
       origin?: { client: string; seq: number };
     }
   | { type: "submitted"; revision: number; listening: boolean }
   | { type: "closed"; revision: number }
+  | ({ type: "presence" } & Presence)
   | { type: "theme"; theme: Theme }
   | { type: "error"; message: string };
 
@@ -68,9 +86,10 @@ export class WindowModel {
     }
     if (!this.window) return;
     if (message.type === "update") {
-      const { title, spec, patch, origin } = message;
+      const { title, agent, spec, patch, origin } = message;
       const next = { ...this.window };
       if (title !== undefined) next.title = title;
+      if (agent !== undefined) next.agent = agent;
       if (spec !== undefined) next.spec = spec;
       if (patch !== undefined) {
         this.confirmed = merge(this.confirmed, patch) as JsonObject;

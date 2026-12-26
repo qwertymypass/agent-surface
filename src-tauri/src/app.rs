@@ -16,10 +16,11 @@ use tauri::{
     ActivationPolicy, AppHandle, LogicalPosition, Manager, PhysicalPosition, RunEvent, TitleBarStyle,
     Url, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry,
 };
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     cli, server,
-    store::{Mode, OpenRequest, Size, Status, Store, Theme, Window},
+    store::{Event, Mode, OpenRequest, Size, Status, Store, Theme, Window},
     windows::{Surface, WindowHost},
 };
 
@@ -41,9 +42,9 @@ impl WindowHost for TauriHost {
         result
     }
 
-    fn set_title(&self, id: &str, title: &str) {
-        if let Some(window) = self.app.get_webview_window(id) {
-            let _ = window.set_title(title);
+    fn retitle(&self, window: &Window) {
+        if let Some(native) = self.app.get_webview_window(&window.id) {
+            let _ = native.set_title(&label(window));
         }
         refresh_tray(&self.app, &self.store);
     }
@@ -67,7 +68,7 @@ impl WindowHost for TauriHost {
 impl TauriHost {
     fn present(&self, window: &Window) -> tauri::Result<()> {
         if let Some(existing) = self.app.get_webview_window(&window.id) {
-            existing.set_title(&window.title)?;
+            existing.set_title(&label(window))?;
             existing.unminimize()?;
             existing.show()?;
             return existing.set_focus();
@@ -86,7 +87,7 @@ impl TauriHost {
         let others = self.app.webview_windows().len() as i32;
 
         let built = WebviewWindowBuilder::new(&self.app, &window.id, WebviewUrl::App(url.into()))
-            .title(&window.title)
+            .title(label(window))
             .inner_size(size.width, size.height)
             .min_inner_size(320.0, 240.0)
             .center()
@@ -121,6 +122,14 @@ impl TauriHost {
             }
         });
         built.set_focus()
+    }
+}
+
+/// Подпись в меню иконки и в Mission Control: там окна разных агентов стоят рядом.
+fn label(window: &Window) -> String {
+    match &window.agent {
+        Some(agent) => format!("{} — {agent}", window.title),
+        None => window.title.clone(),
     }
 }
 
@@ -176,6 +185,17 @@ pub fn run() {
             let host = TauriHost { app: app.handle().clone(), store: setup_store.clone(), port };
             let surface = Arc::new(Surface::new(setup_store.clone(), Arc::new(host), port));
             tray(app.handle(), surface.clone())?;
+            let (handle, store) = (app.handle().clone(), setup_store.clone());
+            tauri::async_runtime::spawn(async move {
+                let mut events = store.subscribe();
+                loop {
+                    match events.recv().await {
+                        Ok(Event::Presence { .. }) | Err(RecvError::Lagged(_)) => refresh_tray(&handle, &store),
+                        Ok(_) => {}
+                        Err(RecvError::Closed) => return,
+                    }
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 surface.restore().await;
                 if let Err(error) = server::serve(listener, surface).await {
@@ -248,6 +268,7 @@ fn tray(app: &AppHandle, surface: Arc<Surface>) -> tauri::Result<()> {
                         id: Some(id),
                         title: None,
                         mode: None,
+                        agent: None,
                         size: None,
                         spec: None,
                         state: None,
@@ -269,6 +290,7 @@ fn new_canvas() -> OpenRequest {
         id: Some(format!("canvas-{}", now.format("%Y%m%d-%H%M%S"))),
         title: Some(format!("Холст {}", now.format("%d.%m %H:%M"))),
         mode: Some(Mode::Live),
+        agent: None,
         size: Some(Size { width: 960.0, height: 720.0 }),
         spec: Some(serde_json::json!({"kind": "schema", "root": {"type": "canvas", "bind": "canvas"}})),
         state: None,
@@ -283,7 +305,8 @@ fn tray_menu(app: &AppHandle, store: &Store) -> tauri::Result<Menu<Wry>> {
     }
     for window in windows.iter().take(TRAY_WINDOWS) {
         let mark = if window.status == Status::Open { "● " } else { "    " };
-        menu = menu.text(format!("open:{}", window.id), format!("{mark}{}", window.title));
+        let listening = if store.presence(&window.id).listening { " (слушает)" } else { "" };
+        menu = menu.text(format!("open:{}", window.id), format!("{mark}{}{listening}", label(window)));
     }
     menu.item(&PredefinedMenuItem::separator(app)?)
         .text("canvas", "Новый холст")

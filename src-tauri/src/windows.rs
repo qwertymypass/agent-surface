@@ -17,7 +17,8 @@ type Result<T> = std::result::Result<T, String>;
 pub trait WindowHost: Send + Sync + 'static {
     /// Показать окно: создать или вывести вперёд уже открытое.
     fn show(&self, window: &Window) -> Result<()>;
-    fn set_title(&self, id: &str, title: &str);
+    /// Обновить заголовок уже открытого окна.
+    fn retitle(&self, window: &Window);
     /// Возвращает управление, когда окна уже нет на экране.
     fn close(&self, id: &str);
 }
@@ -29,7 +30,7 @@ impl WindowHost for Headless {
     fn show(&self, _: &Window) -> Result<()> {
         Ok(())
     }
-    fn set_title(&self, _: &str, _: &str) {}
+    fn retitle(&self, _: &Window) {}
     fn close(&self, _: &str) {}
 }
 
@@ -77,10 +78,11 @@ impl Surface {
         spec: Option<Value>,
         patch: Option<Value>,
     ) -> Result<Window> {
-        let window = self.store.agent_update(id, title.clone(), spec, patch)?;
-        if let Some(title) = title {
-            let id = id.to_owned();
-            self.on_host(move |host| host.set_title(&id, &title)).await?;
+        let renamed = title.is_some();
+        let window = self.store.agent_update(id, title, spec, patch)?;
+        if renamed {
+            let window = window.clone();
+            self.on_host(move |host| host.retitle(&window)).await?;
         }
         Ok(window)
     }

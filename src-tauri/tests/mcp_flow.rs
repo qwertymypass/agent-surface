@@ -76,7 +76,10 @@ impl Server {
         self.post(&headers, &json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})).json()
     }
 
-    fn tool(&self, name: &str, arguments: Value) -> Value {
+    fn tool(&self, name: &str, mut arguments: Value) -> Value {
+        if matches!(name, "open_window" | "ask_window") && arguments["agent"].is_null() {
+            arguments["agent"] = json!({"name": "Тест", "project": "mcp_flow"});
+        }
         let reply = self.rpc("tools/call", json!({"name": name, "arguments": arguments}));
         assert_eq!(reply["result"]["isError"], false, "{name}: {reply}");
         reply["result"]["structuredContent"].clone()
@@ -294,7 +297,7 @@ fn legacy_protocol_handshake_and_streaming() {
         &[("accept", "application/json, text/event-stream")],
         &json!({"jsonrpc": "2.0", "id": "s1", "method": "tools/call", "params": {
             "name": "ask_window",
-            "arguments": {"title": "Поток", "spec": mood_spec(), "timeout_sec": 1},
+            "arguments": {"agent": {"name": "Тест", "project": "mcp_flow"}, "title": "Поток", "spec": mood_spec(), "timeout_sec": 1},
             "_meta": {"progressToken": "p1"},
         }}),
     );
@@ -356,6 +359,7 @@ fn foreign_pages_are_rejected() {
 fn bad_specs_are_explained_to_the_agent() {
     let server = start();
     let message = server.tool_error("open_window", json!({
+        "agent": {"name": "Тест", "project": "mcp_flow"},
         "title": "x", "spec": {"kind": "schema", "root": [{"type": "slider"}]},
     }));
     assert!(message.contains("spec.root.children[0] (slider)"), "{message}");
@@ -385,6 +389,45 @@ fn canvas_image_reaches_the_agent_as_a_file() {
 
     server.tool("close_window", json!({"windowId": "sketch", "remove": true}));
     assert!(!path.exists());
+}
+
+#[test]
+fn window_shows_whose_it_is_and_whether_the_agent_listens() {
+    let server = start();
+    let nameless = json!({"name": "open_window", "arguments": {"title": "T", "spec": mood_spec()}});
+    let reply = server.rpc("tools/call", nameless);
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("представьтесь"), "{reply}");
+
+    let agent = json!({"name": "Claude Code", "project": "shop", "task": "корзина"});
+    server.tool("open_window", json!({"id": "w", "title": "T", "spec": mood_spec(), "agent": agent}));
+    let (mut ui, snapshot) = Ui::connect(&server, "w", "ui");
+    assert_eq!(snapshot["window"]["agent"], agent);
+    assert_eq!(snapshot["presence"], json!({"listening": false, "delivered": false}));
+
+    let watch = || {
+        Command::new(env!("CARGO_BIN_EXE_agent-surface"))
+            .args(["watch", "w"])
+            .env("AGENT_SURFACE_PORT", server.port.to_string())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    // Агента прервали на середине ожидания: окно должно узнать об этом само.
+    let mut killed = watch();
+    assert_eq!(ui.next("presence")["listening"], true);
+    let listed = server.tool("list_windows", json!({}))["windows"][0].clone();
+    assert_eq!((&listed["agent"], &listed["listening"]), (&agent, &json!(true)));
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    assert_eq!(ui.next("presence")["listening"], false);
+
+    let mut watch = watch();
+    assert_eq!(ui.next("presence")["listening"], true);
+    let stranger = json!({"id": "w", "title": "T", "agent": {"name": "Codex", "project": "blog"}});
+    assert!(server.tool_error("open_window", stranger).contains("Claude Code, shop"));
+    ui.send(json!({"type": "submit", "payload": 1}));
+    while ui.next("presence")["delivered"] != true {}
+    assert!(watch.wait().unwrap().success());
 }
 
 #[test]

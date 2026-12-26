@@ -1,12 +1,11 @@
 import type { Json, JsonObject } from "./json.ts";
-import { WindowModel, type ServerMessage, type Theme, type WindowInfo } from "./model.ts";
+import { WindowModel, type Presence, type ServerMessage, type Theme, type WindowInfo } from "./model.ts";
 
 export type Link = "connecting" | "online" | "offline";
 
 export interface Snapshot {
   link: Link;
-  /** Есть правки, которые сервер ещё не подтвердил. */
-  saving: boolean;
+  presence: Presence;
   window: WindowInfo | null;
   theme: Theme;
   /** Сколько отправок ушло агенту за время жизни страницы. */
@@ -33,7 +32,15 @@ export class Connection {
   constructor(windowId: string, port: string, theme: Theme) {
     const query = new URLSearchParams({ window: windowId, client: this.model.client });
     this.url = `ws://127.0.0.1:${port}/ws?${query}`;
-    this.snapshot = { link: "connecting", saving: false, window: null, theme, submissions: 0, unheard: false, error: null };
+    this.snapshot = {
+      link: "connecting",
+      presence: { listening: false, delivered: false },
+      window: null,
+      theme,
+      submissions: 0,
+      unheard: false,
+      error: null,
+    };
     this.connect();
   }
 
@@ -95,7 +102,13 @@ export class Connection {
       case "snapshot":
         this.attempt = 0;
         for (const entry of this.model.pending) this.send({ type: "patch", ...entry });
-        return this.publish({ link: "online", theme: message.theme });
+        return this.publish({ link: "online", theme: message.theme, presence: message.presence });
+      case "presence": {
+        const { listening, delivered } = message;
+        // Агент вернулся и сразу забирает отложенный ответ: предупреждение больше не нужно.
+        const heard = listening || delivered ? { unheard: false } : {};
+        return this.publish({ presence: { listening, delivered }, ...heard });
+      }
       case "submitted":
         return this.publish({ submissions: this.snapshot.submissions + 1, unheard: !message.listening });
       case "theme":
@@ -117,7 +130,6 @@ export class Connection {
     this.snapshot = {
       ...this.snapshot,
       window: this.model.window,
-      saving: this.model.pending.length > 0,
       ...change,
     };
     for (const listener of this.listeners) listener();

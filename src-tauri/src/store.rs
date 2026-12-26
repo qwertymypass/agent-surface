@@ -4,7 +4,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    fs, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
 };
@@ -43,6 +43,38 @@ pub struct Size {
     pub height: f64,
 }
 
+/// Чьё это окно. Пользователь видит подпись в заголовке и не путает агентов между собой.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    pub name: String,
+    pub project: String,
+    /// О чём разговор: отличает две сессии одного агента в одном проекте.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+}
+
+impl Agent {
+    fn same_as(&self, other: &Agent) -> bool {
+        self.name == other.name && self.project == other.project
+    }
+}
+
+impl fmt::Display for Agent {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}, {}", self.name, self.project)?;
+        self.task.iter().try_for_each(|task| write!(f, ": {task}"))
+    }
+}
+
+/// Что сейчас делает агент с точки зрения окна. Живёт только в памяти.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Presence {
+    /// Агент ждёт отправки прямо сейчас.
+    pub listening: bool,
+    /// Агент забрал последнюю отправку и ещё не вернулся ждать следующую.
+    pub delivered: bool,
+}
+
 /// Одно нажатие «Отправить агенту» (или `button`, или `surface.send`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +92,9 @@ pub struct Window {
     pub title: String,
     pub mode: Mode,
     pub status: Status,
+    /// `None` у окна, которое пользователь открыл сам.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Agent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<Size>,
     pub spec: Value,
@@ -90,12 +125,15 @@ pub struct Origin {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[expect(clippy::large_enum_variant, reason = "событий мало, и живут они миллисекунды")]
 pub enum Event {
     Update {
         window_id: String,
         revision: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<Agent>,
         #[serde(skip_serializing_if = "Option::is_none")]
         spec: Option<Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,6 +151,11 @@ pub enum Event {
         window_id: String,
         revision: u64,
     },
+    Presence {
+        window_id: String,
+        #[serde(flatten)]
+        presence: Presence,
+    },
     Theme {
         theme: Theme,
     },
@@ -123,7 +166,8 @@ impl Event {
         match self {
             Event::Update { window_id, .. }
             | Event::Submitted { window_id, .. }
-            | Event::Closed { window_id, .. } => window_id == id,
+            | Event::Closed { window_id, .. }
+            | Event::Presence { window_id, .. } => window_id == id,
             Event::Theme { .. } => true,
         }
     }
@@ -133,7 +177,7 @@ impl Event {
             Event::Update { revision, .. }
             | Event::Submitted { revision, .. }
             | Event::Closed { revision, .. } => Some(*revision),
-            Event::Theme { .. } => None,
+            Event::Presence { .. } | Event::Theme { .. } => None,
         }
     }
 }
@@ -164,6 +208,7 @@ pub struct OpenRequest {
     pub id: Option<String>,
     pub title: Option<String>,
     pub mode: Option<Mode>,
+    pub agent: Option<Agent>,
     pub size: Option<Size>,
     pub spec: Option<Value>,
     pub state: Option<Value>,
@@ -184,8 +229,20 @@ pub struct Store {
     events: broadcast::Sender<Event>,
     /// Тикает, когда ждущим агентам есть что перепроверить.
     signal: watch::Sender<u64>,
-    /// Сколько агентов сейчас ждёт каждое окно.
-    waiters: Mutex<HashMap<String, usize>>,
+    attention: Mutex<HashMap<String, Attention>>,
+}
+
+/// Внимание агентов к одному окну.
+#[derive(Default)]
+struct Attention {
+    waiters: usize,
+    delivered: bool,
+}
+
+impl Attention {
+    fn presence(&self) -> Presence {
+        Presence { listening: self.waiters > 0, delivered: self.delivered }
+    }
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -223,12 +280,31 @@ impl Store {
             io: Mutex::new(()),
             events: broadcast::channel(1024).0,
             signal: watch::channel(0).0,
-            waiters: Mutex::default(),
+            attention: Mutex::default(),
         })
     }
 
-    fn waiters(&self) -> MutexGuard<'_, HashMap<String, usize>> {
-        self.waiters.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn attention(&self) -> MutexGuard<'_, HashMap<String, Attention>> {
+        self.attention.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn presence(&self, id: &str) -> Presence {
+        self.attention().get(id).map(Attention::presence).unwrap_or_default()
+    }
+
+    /// Событие уходит под замком, чтобы окно не увидело «слушает» и «не слушает» в обратном порядке.
+    fn attend(&self, id: &str, f: impl FnOnce(&mut Attention)) {
+        let mut all = self.attention();
+        let attention = all.entry(id.to_owned()).or_default();
+        let before = attention.presence();
+        f(attention);
+        let presence = attention.presence();
+        if presence == Presence::default() {
+            all.remove(id);
+        }
+        if presence != before {
+            self.emit(Event::Presence { window_id: id.to_owned(), presence });
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -274,9 +350,20 @@ impl Store {
             None => format!("win-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]),
         };
 
+        let listening = self.presence(&id).listening;
         let mut inner = self.lock();
         let existed = inner.windows.contains_key(&id);
         let window = if let Some(window) = inner.windows.get_mut(&id) {
+            if let (Some(owner), Some(agent)) = (&window.agent, &request.agent) {
+                // Иначе два агента ждали бы одну отправку, и досталась бы она случайному.
+                if listening && !owner.same_as(agent) {
+                    return Err(format!(
+                        "окно {id:?} сейчас слушает другой агент ({owner}). Возьмите другой id. \
+                         Если пользователь просит передать окно вам, сначала вызовите close_window"
+                    ));
+                }
+            }
+            window.agent = request.agent.or(window.agent.take());
             window.status = Status::Open;
             window.mode = request.mode.unwrap_or(window.mode);
             window.size = request.size.or(window.size);
@@ -300,6 +387,7 @@ impl Store {
                 title: request.title.ok_or("title: обязателен для нового окна")?,
                 mode: request.mode.unwrap_or(Mode::Live),
                 status: Status::Open,
+                agent: request.agent,
                 size: request.size,
                 spec: request.spec.ok_or("spec: обязателен для нового окна")?,
                 seen_state: state.clone(),
@@ -320,6 +408,7 @@ impl Store {
                 window_id: id,
                 revision: window.revision,
                 title: Some(window.title.clone()),
+                agent: window.agent.clone(),
                 spec: Some(window.spec.clone()),
                 // Полная замена не нужна: недостающие ключи приходят обычным патчем.
                 patch: Some(window.state.clone()),
@@ -357,6 +446,7 @@ impl Store {
                 window_id: window.id.clone(),
                 revision: window.revision,
                 title,
+                agent: None,
                 spec,
                 patch,
                 origin: None,
@@ -374,6 +464,7 @@ impl Store {
                 window_id: window.id.clone(),
                 revision: window.revision,
                 title: None,
+                agent: None,
                 spec: None,
                 patch: Some(patch),
                 origin,
@@ -382,7 +473,7 @@ impl Store {
     }
 
     pub fn submit(&self, id: &str, payload: Value) -> Result<Window> {
-        let listening = self.waiters().contains_key(id);
+        let listening = self.presence(id).listening;
         let mut accepted = false;
         let window = self.change(id, |window| {
             // Второе ⌘↵ в уже отправленном диалоге не должно создать дубль.
@@ -413,6 +504,7 @@ impl Store {
         if !accepted {
             return Err(format!("окно {id:?} уже закрыто, отправка не принята"));
         }
+        self.attend(id, |a| a.delivered = false);
         self.wake();
         Ok(window)
     }
@@ -489,10 +581,15 @@ impl Store {
         let mut inner = self.lock();
         let window = inner.windows.get_mut(id).ok_or_else(|| not_found(id))?;
         let before = window.clone();
+        let delivered = !window.pending.is_empty();
         let changes = diff(&window.seen_state, &window.state);
         window.seen_state = window.state.clone();
         window.pending.clear();
         inner.dirty.insert(id.to_owned());
+        drop(inner);
+        if delivered {
+            self.attend(id, |a| a.delivered = true);
+        }
         Ok((before, changes))
     }
 
@@ -523,7 +620,10 @@ impl Store {
         if let Some(next) = window.pending.first_mut() {
             next.diff = diff(&submission.state, &next.state);
         }
+        let delivered = window.pending.is_empty();
         inner.dirty.insert(id.to_owned());
+        drop(inner);
+        self.attend(id, |a| a.delivered = delivered);
         Ok(Some(Outcome::Submitted(submission)))
     }
 
@@ -578,20 +678,17 @@ struct Waiter<'a> {
 
 impl<'a> Waiter<'a> {
     fn new(store: &'a Store, id: &'a str) -> Self {
-        *store.waiters().entry(id.to_owned()).or_default() += 1;
+        store.attend(id, |a| {
+            a.waiters += 1;
+            a.delivered = false;
+        });
         Self { store, id }
     }
 }
 
 impl Drop for Waiter<'_> {
     fn drop(&mut self) {
-        let mut waiters = self.store.waiters();
-        if let Some(count) = waiters.get_mut(self.id) {
-            *count -= 1;
-            if *count == 0 {
-                waiters.remove(self.id);
-            }
-        }
+        self.store.attend(self.id, |a| a.waiters -= 1);
     }
 }
 
@@ -642,6 +739,8 @@ fn private(path: &Path, mode: u32) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::FutureExt;
+
     use super::*;
 
     fn request(id: &str, mode: Mode, state: Value) -> OpenRequest {
@@ -649,6 +748,7 @@ mod tests {
             id: Some(id.into()),
             title: Some("T".into()),
             mode: Some(mode),
+            agent: None,
             size: None,
             spec: Some(json!({"kind": "html", "html": "x"})),
             state: Some(state),
@@ -702,6 +802,48 @@ mod tests {
             assert_eq!(s.diff.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), [path]);
         }
         assert!(matches!(store.wait("w").await.unwrap(), Outcome::Closed(_)));
+    }
+
+    #[tokio::test]
+    async fn presence_follows_the_agent() {
+        let (_dir, store) = store();
+        store.open(request("w", Mode::Live, json!({}))).unwrap();
+        let is = |listening, delivered| assert_eq!(store.presence("w"), Presence { listening, delivered });
+
+        store.submit("w", Value::Null).unwrap();
+        is(false, false);
+        store.wait("w").await.unwrap();
+        is(false, true);
+        {
+            let mut waiting = std::pin::pin!(store.wait("w"));
+            assert!(waiting.as_mut().now_or_never().is_none());
+            is(true, false);
+        }
+        // Ожидание оборвалось без ответа.
+        is(false, false);
+        store.submit("w", Value::Null).unwrap();
+        store.read("w").unwrap();
+        is(false, true);
+    }
+
+    #[tokio::test]
+    async fn a_listened_window_cannot_be_taken_by_another_agent() {
+        let (_dir, store) = store();
+        let by = |name: &str, project: &str| OpenRequest {
+            agent: Some(Agent { name: name.into(), project: project.into(), task: None }),
+            ..request("board", Mode::Live, json!({}))
+        };
+        store.open(by("Claude Code", "shop")).unwrap();
+        {
+            let mut waiting = std::pin::pin!(store.wait("board"));
+            assert!(waiting.as_mut().now_or_never().is_none());
+            assert!(store.open(by("Claude Code", "blog")).unwrap_err().contains("Claude Code, shop"));
+            assert!(store.open(by("Claude Code", "shop")).is_ok());
+            // Пользователь открывает окно из меню: хозяин прежний.
+            store.open(request("board", Mode::Live, json!({}))).unwrap();
+        }
+        assert_eq!(store.get("board").unwrap().agent.unwrap().project, "shop");
+        assert_eq!(store.open(by("Codex", "blog")).unwrap().0.agent.unwrap().name, "Codex");
     }
 
     #[test]

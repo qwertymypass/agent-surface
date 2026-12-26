@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use crate::{
     server::{header_str, App},
     spec,
-    store::{Mode, OpenRequest, Size},
+    store::{Agent, Mode, OpenRequest, Size},
 };
 
 const MODERN: &[&str] = &["2026-07-28"];
@@ -40,12 +40,15 @@ const HEADER_MISMATCH: i64 = -32020;
 const UNSUPPORTED_VERSION: i64 = -32022;
 
 const DEFAULT_ASK_TIMEOUT: u64 = 600;
+/// Длина каждой части подписи агента в заголовке окна.
+const MAX_LABEL: usize = 60;
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 
 const INSTRUCTIONS: &str = "Agent Surface opens native interactive windows on the user's Mac. \
 Use ask_window for one quick answer (it blocks until the user submits). \
 Use open_window for a long-lived board, plan or dashboard: run the returned watchCommand in the background, \
 it exits and prints JSON when the user submits; then update_window and run it again. \
+The user may talk to several agents at once and sees in every window whose it is and whether that agent is listening. \
 read_window returns the current state and what the user changed since your last look.";
 
 struct RpcError {
@@ -318,6 +321,7 @@ impl SizeArg {
 
 #[derive(Deserialize)]
 struct OpenArgs {
+    agent: Option<Agent>,
     id: Option<String>,
     title: Option<String>,
     mode: Option<Mode>,
@@ -333,11 +337,25 @@ impl OpenArgs {
             id: self.id,
             title: self.title,
             mode: self.mode,
+            agent: Some(introduce(self.agent)?),
             size: self.size.map(SizeArg::resolve).transpose()?,
             spec: self.spec.map(spec::normalize).transpose()?,
             state: self.state,
         })
     }
+}
+
+/// Без подписи пользователь не поймёт, кому отвечает, поэтому безымянные окна не открываем.
+fn introduce(agent: Option<Agent>) -> Result<Agent, String> {
+    let short = |text: String| text.trim().chars().take(MAX_LABEL).collect::<String>();
+    let agent = agent.map(|a| Agent {
+        name: short(a.name),
+        project: short(a.project),
+        task: a.task.map(short).filter(|task| !task.is_empty()),
+    });
+    agent.filter(|a| !a.name.is_empty() && !a.project.is_empty()).ok_or_else(|| {
+        r#"agent: представьтесь, чтобы пользователь понял, чьё это окно, например {"name":"Claude Code","project":"my-app","task":"checkout redesign"}"#.into()
+    })
 }
 
 #[derive(Deserialize)]
@@ -426,7 +444,8 @@ pub fn list_json(app: &App) -> Value {
         .iter()
         .map(|w| {
             json!({
-                "windowId": w.id, "title": w.title, "mode": w.mode, "status": w.status,
+                "windowId": w.id, "title": w.title, "agent": w.agent,
+                "listening": app.store.presence(&w.id).listening, "mode": w.mode, "status": w.status,
                 "kind": w.spec["kind"], "pendingSubmissions": w.pending.len(), "updatedAt": w.updated_at,
             })
         })
@@ -470,6 +489,16 @@ fn tools() -> Value {
         })
     };
     let window_id = json!({"type": "string"});
+    let agent = json!({
+        "type": "object",
+        "description": "Who you are. Shown in the window so the user can tell several agents apart",
+        "properties": {
+            "name": {"type": "string", "description": "Your product name: Claude Code, Codex, Cursor"},
+            "project": {"type": "string", "description": "Name of your working folder"},
+            "task": {"type": "string", "description": "Topic of this conversation in 1-4 words, in the user's language. Tells apart two sessions in one project"},
+        },
+        "required": ["name", "project"],
+    });
     json!([
         {
             "name": "ask_window",
@@ -478,23 +507,25 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "agent": agent,
                     "title": {"type": "string"},
                     "size": size,
                     "spec": spec(SPEC_HELP),
                     "state": {"type": "object", "description": "Initial state"},
                     "timeout_sec": {"type": "integer", "description": "How long to wait, 600 by default"},
                 },
-                "required": ["title", "spec"],
+                "required": ["agent", "title", "spec"],
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
         {
             "name": "open_window",
             "title": "Open a window",
-            "description": "Open or focus a long-lived window without blocking. Returns {windowId, watchCommand}. Always run watchCommand in the background right after this call, otherwise you will not notice the submit: it prints {windowId, status, state, diff, payload} on the next submit. Reusing an id reopens the saved window and keeps what the user entered: the given state only fills missing keys; use update_window to overwrite.",
+            "description": "Open or focus a long-lived window without blocking. Returns {windowId, watchCommand}. Always run watchCommand in the background right after this call, otherwise you will not notice the submit: it prints {windowId, status, state, diff, payload} on the next submit. Reusing an id reopens the saved window and keeps what the user entered: the given state only fills missing keys; use update_window to overwrite. A window another agent is listening to cannot be reopened, pick a different id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "agent": agent,
                     "id": {"type": "string", "description": "Stable id, [A-Za-z0-9_-]{1,64}. Generated when omitted"},
                     "title": {"type": "string"},
                     "mode": {"type": "string", "enum": ["live", "dialog"], "description": "live (default) stays open after submit, dialog closes"},
@@ -502,7 +533,7 @@ fn tools() -> Value {
                     "spec": spec("UI definition, same format as in ask_window. Optional when reopening a saved id."),
                     "state": {"type": "object", "description": "Initial state"},
                 },
-                "required": ["title"],
+                "required": ["agent", "title"],
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
         },
@@ -532,7 +563,7 @@ fn tools() -> Value {
         {
             "name": "list_windows",
             "title": "List windows",
-            "description": "All open and saved windows, most recently changed first.",
+            "description": "All open and saved windows, most recently changed first, with the agent each belongs to and whether someone is listening. Windows without an agent were opened by the user; do not touch windows of other agents unless asked.",
             "inputSchema": {"type": "object", "properties": {}},
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         },

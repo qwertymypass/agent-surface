@@ -24,9 +24,22 @@ Agent Surface shows live windows and returns what the user did as JSON. MCP endp
 
 Do not open a window for a yes/no question you can ask in one line of chat.
 
+## Introduce yourself
+
+The user often has several agents running. `open_window` and `ask_window` require `agent`, shown under the window title:
+
+`"agent": {"name": "Claude Code", "project": "my-app", "task": "checkout redesign"}`
+
+- `name` is your product, `project` is your working folder name, `task` is the topic of this conversation in 1-4 words.
+- Next to it the user sees whether you are listening. You are listening only while `ask_window` or `watchCommand` runs,
+  so restart `watchCommand` after every submit you handle.
+- Prefix ids with the project (`my-app-release`), so they do not clash with other agents.
+- `list_windows` shows whose each window is. Leave windows of other agents alone unless the user asks.
+- To take over a window the user opened, call `open_window` with its `id`, `title` and your `agent`, then run `watchCommand`.
+
 ## Long-lived window loop
 
-1. `open_window({id: "release-board", ...})`. Use a stable `id`: the next session can reopen it.
+1. `open_window({id: "my-app-release", agent: {...}, ...})`. Use a stable `id`: the next session can reopen it.
 2. Run the returned `watchCommand` as a **background** shell command **right away**, before you end your turn.
    Otherwise the user presses Send and nothing happens. Do not poll.
 3. It exits on the next submit and prints one JSON line:
@@ -52,6 +65,7 @@ If your harness has no background commands, call `read_window` when the user say
 
 ```json
 {
+  "agent": {"name": "Claude Code", "project": "diary"},
   "title": "Вечерний чек-ин",
   "size": {"width": 480, "height": 560},
   "spec": {"kind": "schema", "root": [
@@ -100,7 +114,7 @@ Draw by patching shapes: `{"canvas": {"shapes": {"db": {"type": "rect", "x": 400
 Set `from` and `to` yourself on arrows you add, then they follow the shapes. `null` deletes a shape.
 
 The user can open a canvas from the menu bar without you. When they say "look at my sketch",
-find the latest `canvas-…` window with `list_windows` and call `read_window`.
+find the latest `canvas-…` window with `list_windows`, call `read_window`, then take it over as described above.
 
 ## HTML windows
 

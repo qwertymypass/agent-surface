@@ -1,6 +1,9 @@
 // Минимальный MCP-клиент поверх fetch: ровно то, что делает харнесс.
 const PORT = process.env.AGENT_SURFACE_PORT ?? 4390;
 const URL = `http://127.0.0.1:${PORT}/mcp`;
+/** Подпись в заголовке окна. Настоящий агент называет себя и свой проект. */
+const AGENT = { name: "Демо", project: "agent-surface" };
+const OPENS = new Set(["open_window", "ask_window"]);
 let id = 0;
 
 async function rpc(method, params) {
@@ -30,7 +33,7 @@ async function rpc(method, params) {
 }
 
 export async function tool(name, args = {}) {
-  const result = await rpc("tools/call", { name, arguments: args });
+  const result = await rpc("tools/call", { name, arguments: OPENS.has(name) ? { agent: AGENT, ...args } : args });
   if (result.isError) throw new Error(result.content[0].text);
   return result.structuredContent;
 }

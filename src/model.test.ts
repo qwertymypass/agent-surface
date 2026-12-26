@@ -9,6 +9,7 @@ const snapshot = (state: JsonObject, acked = 0): ServerMessage => ({
   revision: 1,
   acked,
   theme: "dark",
+  presence: { listening: false, delivered: false },
   window: { id: "w", title: "T", mode: "live", status: "open", spec: { kind: "html", html: "" }, state },
 });
 

@@ -239,8 +239,9 @@ async fn snapshot(socket: &mut WebSocket, app: &App, id: &str, acked: u64) -> Re
         "revision": w.revision,
         "acked": acked,
         "theme": app.store.theme(),
+        "presence": app.store.presence(id),
         "window": {
-            "id": w.id, "title": w.title, "mode": w.mode, "status": w.status,
+            "id": w.id, "title": w.title, "mode": w.mode, "status": w.status, "agent": w.agent,
             "spec": w.spec, "state": w.state,
         },
     })).await?;
