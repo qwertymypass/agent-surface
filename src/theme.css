@@ -1,0 +1,51 @@
+/* Единственное место с цветами. Список, доступный html-окнам, лежит в html-sandbox/document.ts. */
+:root {
+  --radius: 8px;
+  --gap: 16px;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1c1e22; /* то же значение задано фоном окна в app.rs */
+  --surface: #25282e;
+  --surface-2: #31353d;
+  --border: #3b404a;
+  --text: #eceef2;
+  --text-2: #a9b0bc;
+  --text-3: #767e8c;
+  --accent: #7aa2ff;
+  --on-accent: #0e1b3d;
+  --success: #4cc38a;
+  --warning: #f0b429;
+  --danger: #f58a8c;
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #e9ecf1;
+  --border: #d6dae2;
+  --text: #1b1e24;
+  --text-2: #59616e;
+  --text-3: #8a919d;
+  --accent: #2f5fd0;
+  --on-accent: #ffffff;
+  --success: #1a7f4b;
+  --warning: #946200;
+  --danger: #c2333a;
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+}

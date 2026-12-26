@@ -1,0 +1,46 @@
+[package]
+name = "agent-surface"
+version = "0.1.0"
+description = "Local desktop host of live interactive windows for AI agents, driven over MCP"
+edition = "2021"
+resolver = "3"
+rust-version = "1.94"
+license = "MIT"
+repository = "https://github.com/qwertymypass/agent-surface"
+default-run = "agent-surface"
+
+[lib]
+name = "agent_surface"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agent-surface"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+ureq = { version = "3", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+tungstenite = "0.29"
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+strip = true

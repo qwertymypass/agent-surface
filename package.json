@@ -1,0 +1,37 @@
+{
+  "name": "agent-surface",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local desktop host of live interactive windows for AI agents, driven over MCP",
+  "license": "MIT",
+  "homepage": "https://github.com/qwertymypass/agent-surface#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qwertymypass/agent-surface.git"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "test": "node --test \"src/**/*.test.ts\"",
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:build": "tauri build",
+    "demo:schema": "node demos/schema.mjs",
+    "demo:html": "node demos/html.mjs"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

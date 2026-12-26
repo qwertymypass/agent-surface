@@ -1,0 +1,44 @@
+# git tag v0.1.0 && git push origin v0.1.0
+# Собирает универсальное приложение (Apple Silicon и Intel) и публикует его в Releases,
+# откуда его берёт install.sh.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    env:
+      ASSET: Agent-Surface-macos.zip # то же имя в install.sh
+    steps:
+      - uses: actions/checkout@v7
+      - name: Tag matches the app version
+        run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --locked
+        working-directory: src-tauri
+      - run: npx tauri build --target universal-apple-darwin --bundles app
+      - name: Package
+        run: |
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/Agent Surface.app"
+          codesign --verify --deep "$app"
+          ditto -c -k --keepParent "$app" "$ASSET"
+          shasum -a 256 "$ASSET" > "$ASSET.sha256"
+      - name: Publish
+        run: gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
